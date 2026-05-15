@@ -1,0 +1,41 @@
+# Build output
+target/
+
+# IDE - IntelliJ IDEA
+.idea/
+*.iml
+*.iws
+*.ipr
+out/
+
+# IDE - Eclipse
+.settings/
+.classpath
+.project
+bin/
+
+# IDE - VS Code
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Maven
+.mvn/repository/
+
+# Logs
+*.log
+logs/
+
+# Environment
+.env
+*.env.local
+
+# Runtime
+*.pid
+*.seed
+*.pid.lock
+
+# Docker volumes
+postgres_data/

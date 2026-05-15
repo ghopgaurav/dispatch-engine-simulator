@@ -1,0 +1,80 @@
+spring:
+  application:
+    name: dispatch-engine
+
+  datasource:
+    url: jdbc:postgresql://localhost:5432/dispatch_engine
+    username: ${DB_USERNAME:dispatch}
+    password: ${DB_PASSWORD:dispatch}
+    driver-class-name: org.postgresql.Driver
+
+  jpa:
+    database-platform: org.hibernate.dialect.PostgreSQLDialect
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+    properties:
+      hibernate:
+        format_sql: false
+        jdbc:
+          time_zone: UTC
+
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 2000ms
+
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    consumer:
+      group-id: dispatch-engine
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
+      properties:
+        spring.json.trusted.packages: com.dispatch.engine.*
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      acks: all
+      retries: 3
+
+  cache:
+    type: caffeine
+    caffeine:
+      spec: maximumSize=10000,expireAfterWrite=60s
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      show-details: when-authorized
+  metrics:
+    tags:
+      application: dispatch-engine
+    export:
+      prometheus:
+        enabled: true
+
+dispatch:
+  search-radius-km: 5.0
+  max-retry-attempts: 3
+  retry-delay-ms: 500
+  assignment-timeout-seconds: 30
+  batch-size: 50
+  topics:
+    dispatch-events: dispatch-events
+    driver-updates: driver-updates
+    order-updates: order-updates
+    dispatch-metrics: dispatch-metrics
+
+server:
+  port: 8080
