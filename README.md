@@ -2,7 +2,7 @@
 
 A real-time dispatch engine for ride-hailing / delivery style matching, built with Java 17, Spring Boot, Redis, PostGIS, and Kafka. Finds nearby drivers, scores and assigns them, retries on failure, and publishes everything as events.
 
-In a 5K-request load test with bursty traffic: ~180ms p95 dispatch latency, 92% dispatch success.
+In a 5K-request load test with bursty traffic: ~180ms p95 dispatch latency, 92% dispatch success. 
 
 ## Architecture
 
