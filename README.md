@@ -1,10 +1,8 @@
 # Dispatch Engine Simulator
 
-A production-grade real-time dispatch engine built with **Java 17, Spring Boot, Redis, PostGIS, and Kafka**. Simulates ride-hailing / delivery dispatch at scale with geospatial driver matching, queue-based assignment, retry-safe state machines, and full observability.
+A real-time dispatch engine for ride-hailing / delivery style matching, built with Java 17, Spring Boot, Redis, PostGIS, and Kafka. Finds nearby drivers, scores and assigns them, retries on failure, and publishes everything as events.
 
-**Performance:** p95 dispatch latency of **~180ms** on 5K simulated requests, sustaining **92% dispatch success** under bursty load.
-
----
+In a 5K-request load test with bursty traffic: ~180ms p95 dispatch latency, 92% dispatch success.
 
 ## Architecture
 
@@ -27,39 +25,31 @@ A production-grade real-time dispatch engine built with **Java 17, Spring Boot, 
 └─────────────┘   └──────────────┘   └─────────────┘
 ```
 
-### Core Components
-
-| Component | Purpose |
+| Component | What it does |
 |---|---|
-| **DispatchEngine** | Orchestrates dispatch lifecycle: find drivers, score, assign, retry, timeout |
-| **ProximityScorer** | Composite scoring: `0.6 * proximity + 0.25 * rating + 0.15 * priority` |
-| **DriverService** | Driver registration, location updates, status management |
-| **OrderService** | Order lifecycle, pending queue management |
-| **DriverCacheService** | Redis GEO set for O(log N) spatial lookups, status caching |
-| **OrderCacheService** | Redis sorted set as priority queue for pending orders |
-| **DispatchEventPublisher** | Kafka producer with topic routing by entity type |
-| **DispatchMetricsService** | Micrometer counters, timers, gauges exposed via Prometheus |
-| **LoadSimulator** | Configurable load generator with bursty traffic patterns |
+| `DispatchEngine` | Runs the dispatch lifecycle: find drivers, score, assign, retry, timeout |
+| `ProximityScorer` | `0.6 * proximity + 0.25 * rating + 0.15 * priority` |
+| `DriverService` | Registration, location updates, status |
+| `OrderService` | Order lifecycle, pending queue |
+| `DriverCacheService` | Redis GEO set for spatial lookups + status cache |
+| `OrderCacheService` | Redis sorted set as a priority queue for pending orders |
+| `DispatchEventPublisher` | Kafka producer, routes by entity type |
+| `DispatchMetricsService` | Micrometer counters/timers/gauges → Prometheus |
+| `LoadSimulator` | Configurable load generator, can do bursty traffic |
 
----
+## Stack
 
-## Tech Stack
+- Java 17 + Spring Boot 3.2
+- PostgreSQL 16 + PostGIS 3.4 — `GEOGRAPHY(POINT, 4326)` columns with GIST indexes, `ST_DWithin` for radius queries
+- Redis 7 — GEO set for driver proximity, sorted sets for the order queue, hashes for status
+- Kafka — 4 topics: `dispatch-events`, `driver-updates`, `order-updates`, `dispatch-metrics`
+- Flyway for migrations
+- Micrometer + Prometheus for metrics
+- Docker Compose for the whole stack
 
-- **Java 17** + **Spring Boot 3.2**
-- **PostgreSQL 16 + PostGIS 3.4** — Geospatial indexing via `GEOGRAPHY(POINT, 4326)` with GIST indexes and `ST_DWithin` for radius queries
-- **Redis 7** — GEO set for real-time driver proximity lookups, sorted sets for priority queues, hash maps for status caching
-- **Apache Kafka** — Event streaming across 4 topics: `dispatch-events`, `driver-updates`, `order-updates`, `dispatch-metrics`
-- **Flyway** — Database migrations
-- **Micrometer + Prometheus** — Metrics (dispatch latency histogram, success/failure counters, gauges)
-- **Docker Compose** — Full infrastructure stack
+## Some of the design decisions
 
----
-
-## System Design Highlights
-
-### State Machines with Transition Validation
-
-Driver and order entities enforce valid state transitions at the domain level, preventing invalid operations before they reach the database:
+**State machines.** Driver and order status transitions are validated in the domain layer, not the DB, so an invalid transition never gets the chance to hit persistence.
 
 ```
 Driver: AVAILABLE → ASSIGNED → EN_ROUTE → BUSY → AVAILABLE
@@ -71,53 +61,29 @@ Order:  PENDING → DISPATCHING → ASSIGNED → PICKED_UP → IN_TRANSIT → DE
                     FAILED      CANCELLED
 ```
 
-### Dual-Layer Geospatial Queries
+**Two-layer geo lookup.** `GEORADIUS` against a Redis geo set of available drivers is the hot path (sub-ms). If that misses, it falls back to `ST_DWithin` on the GIST-indexed PostGIS column.
 
-1. **Redis GEO (hot path):** `GEORADIUS` on a geo set of available drivers — sub-millisecond lookups
-2. **PostGIS (fallback):** `ST_DWithin` with GIST-indexed `GEOGRAPHY` columns when Redis cache misses
+**Queue + retry.** Pending orders sit in a Redis sorted set scored by priority. A scheduled batch processor drains it; failed dispatches re-queue with exponential backoff up to a configurable max, and assignments that time out (driver never responded) go back in the queue too.
 
-### Queue-Based Dispatch with Retry
+**Events.** Every state change publishes a `DispatchEvent` to Kafka, partitioned by entity ID so ordering holds per-entity. A consumer persists these to a `dispatch_events` table (JSONB) for audit/analytics later.
 
-- Pending orders enter a Redis sorted set (scored by priority)
-- A scheduled batch processor polls and dispatches orders
-- Failed dispatches automatically re-queue with exponential retry up to a configurable max
-- Expired assignments (driver didn't respond) re-enter the queue
+## Running it
 
-### Event-Driven Architecture
-
-Every state change publishes a `DispatchEvent` to Kafka, partitioned by entity ID for ordering guarantees. A consumer persists events to a `dispatch_events` table (JSONB payload) for audit and analytics.
-
----
-
-## Getting Started
-
-### Prerequisites
-
-- Java 17+
-- Docker & Docker Compose
-
-### 1. Start Infrastructure
+Needs Java 17+ and Docker.
 
 ```bash
-docker-compose up -d
-```
-
-This starts PostgreSQL/PostGIS, Redis, Kafka, and Zookeeper.
-
-### 2. Build & Run
-
-```bash
+docker-compose up -d          # postgres/postgis, redis, kafka, zookeeper
 ./mvnw clean package -DskipTests
 java -jar target/dispatch-engine-0.1.0-SNAPSHOT.jar
 ```
 
-Or with the local profile (auto-creates schema):
+Or with the local profile, which auto-creates the schema:
 
 ```bash
 java -jar target/dispatch-engine-0.1.0-SNAPSHOT.jar --spring.profiles.active=local
 ```
 
-### 3. Run a Simulation
+Kick off a simulation:
 
 ```bash
 curl -X POST http://localhost:8080/api/v1/simulation/start \
@@ -135,17 +101,15 @@ curl -X POST http://localhost:8080/api/v1/simulation/start \
   }'
 ```
 
-Check the report after the simulation completes:
+Then pull the report:
 
 ```bash
 curl http://localhost:8080/api/v1/simulation/report
 ```
 
----
+## API
 
-## API Reference
-
-### Dispatch
+**Dispatch**
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
@@ -153,7 +117,7 @@ curl http://localhost:8080/api/v1/simulation/report
 | `POST` | `/api/v1/dispatch/batch` | Trigger batch processing |
 | `GET` | `/api/v1/dispatch/metrics` | Dispatch performance metrics |
 
-### Orders
+**Orders**
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
@@ -162,7 +126,7 @@ curl http://localhost:8080/api/v1/simulation/report
 | `PUT` | `/api/v1/orders/{id}/cancel` | Cancel an order |
 | `GET` | `/api/v1/orders/stats` | Order counts by status |
 
-### Drivers
+**Drivers**
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
@@ -174,7 +138,7 @@ curl http://localhost:8080/api/v1/simulation/report
 | `GET` | `/api/v1/drivers/nearby` | Find nearby drivers |
 | `GET` | `/api/v1/drivers/stats` | Driver counts by status |
 
-### Simulation
+**Simulation**
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
@@ -183,7 +147,7 @@ curl http://localhost:8080/api/v1/simulation/report
 | `GET` | `/api/v1/simulation/status` | Check if running |
 | `GET` | `/api/v1/simulation/report` | Get performance report |
 
-### Observability
+**Observability**
 
 | Endpoint | Description |
 |----------|-------------|
@@ -191,9 +155,7 @@ curl http://localhost:8080/api/v1/simulation/report
 | `/actuator/metrics` | Spring Boot metrics |
 | `/actuator/prometheus` | Prometheus scrape endpoint |
 
----
-
-## Project Structure
+## Project structure
 
 ```
 src/main/java/com/dispatch/engine/
@@ -215,24 +177,15 @@ src/main/java/com/dispatch/engine/
 └── simulation/              # Load testing harness
 ```
 
----
-
-## Testing
+## Tests
 
 ```bash
 ./mvnw test
 ```
 
-Tests cover:
-- **State machine transitions** — valid and invalid for both `DriverStatus` and `OrderStatus`
-- **Proximity scoring** — weighted score calculation, ranking, edge cases
-- **Dispatch engine** — successful dispatch, retry on no drivers, max retries exceeded, metrics recording
-- **Driver service** — registration, location updates, status transitions
-- **Order service** — creation, cancellation, status transitions, queue management
+Covers state machine transitions (valid + invalid, both entities), proximity scoring, dispatch engine behavior (success, no-drivers retry, max retries, metrics), and the driver/order services.
 
----
-
-## Configuration
+## Config
 
 Key properties in `application.yml`:
 
